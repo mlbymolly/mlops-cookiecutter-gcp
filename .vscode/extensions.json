@@ -1,0 +1,26 @@
+{
+  "recommendations": [
+    // ── Python ──────────────────────────────────────────────────────────────
+    "ms-python.python",           // Core Python language support, IntelliSense, debugger
+    "ms-python.vscode-pylance",   // Fast type checking via Pyright
+    "charliermarsh.ruff",         // Ruff: lint + format (replaces Black, flake8, isort)
+
+    // ── Containers ──────────────────────────────────────────────────────────
+    "ms-azuretools.vscode-docker", // Dockerfile syntax, image management, container explorer
+
+    // ── Google Cloud Platform ────────────────────────────────────────────────
+    "googlecloudtools.cloudcode",  // GKE/Cloud Run deploy, Kubernetes YAML, Cloud Run local dev
+
+    // ── Infrastructure as Code ──────────────────────────────────────────────
+    "hashicorp.terraform",         // Terraform syntax, validation, fmt on save
+
+    // ── YAML / Config ───────────────────────────────────────────────────────
+    "redhat.vscode-yaml",          // YAML schema validation (K8s, Cloud Build, etc.)
+    "ms-vscode.makefile-tools"     // Makefile support for local dev targets
+  ],
+  "unwantedRecommendations": [
+    "ms-python.black-formatter",   // Replaced by Ruff formatter
+    "ms-python.flake8",            // Replaced by Ruff linter
+    "ms-python.isort"              // Replaced by Ruff import sorting (I rules)
+  ]
+}

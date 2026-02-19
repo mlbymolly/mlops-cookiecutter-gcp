@@ -1,0 +1,143 @@
+# Google Cloud Build pipeline — {{ cookiecutter.project_name }}
+#
+# Trigger this pipeline from a Cloud Build trigger connected to your VCS.
+# Required substitution variables (set in the trigger config):
+#   _REGION          — GCP region, e.g. us-central1
+#   _REPO            — Artifact Registry repo ID, e.g. ml-images
+#   _IMAGE           — Image name, e.g. {{ cookiecutter.project_slug }}-api
+#   _CLOUD_RUN_SVC   — Cloud Run service name (if deploying to Cloud Run)
+#   _GKE_CLUSTER     — GKE cluster name (if deploying to GKE)
+#   _GKE_ZONE        — GKE cluster zone (if deploying to GKE)
+#
+# Built-in substitutions used:
+#   $PROJECT_ID      — GCP project ID (injected by Cloud Build)
+#   $SHORT_SHA       — First 7 chars of the triggering commit SHA
+#   $BRANCH_NAME     — Git branch name
+
+substitutions:
+  _REGION: "{{ cookiecutter.region }}"
+  _REPO: "{{ cookiecutter.artifact_registry_repo }}"
+  _IMAGE: "{{ cookiecutter.project_slug }}-api"
+  _CLOUD_RUN_SVC: "{{ cookiecutter.project_slug }}-api"
+  _GKE_CLUSTER: "prod-cluster"
+  _GKE_ZONE: "{{ cookiecutter.region }}-a"
+  _PYTHON_VERSION: "{{ cookiecutter.python_version }}"
+
+options:
+  logging: CLOUD_LOGGING_ONLY
+  machineType: E2_HIGHCPU_8
+  env:
+    - DOCKER_BUILDKIT=1
+
+steps:
+  # ── Step 1: Lint with Ruff ─────────────────────────────────────────────────
+  - id: lint
+    name: python:${_PYTHON_VERSION}-slim
+    entrypoint: bash
+    args:
+      - -euxc
+      - |
+        pip install ruff==0.9.0 --quiet
+        echo "==> ruff check"
+        ruff check .
+        echo "==> ruff format (check only)"
+        ruff format --check .
+
+  # ── Step 2: Unit tests ─────────────────────────────────────────────────────
+  - id: unit-tests
+    name: python:${_PYTHON_VERSION}-slim
+    waitFor: [lint]
+    entrypoint: bash
+    args:
+      - -euxc
+      - |
+        pip install -r requirements.txt -r requirements-dev.txt --quiet
+        pytest tests/ -v --tb=short --junitxml=/workspace/test-results.xml
+
+  # ── Step 3: Pull cache layer (best-effort) ─────────────────────────────────
+  - id: pull-cache
+    name: gcr.io/cloud-builders/docker
+    waitFor: ['-']       # Start immediately; don't block on lint/test
+    entrypoint: bash
+    args:
+      - -c
+      - |
+        docker pull ${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/${_IMAGE}:latest || true
+
+  # ── Step 4: Build image ────────────────────────────────────────────────────
+  - id: build
+    name: gcr.io/cloud-builders/docker
+    waitFor: [unit-tests, pull-cache]
+    args:
+      - build
+      - --cache-from
+      - ${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/${_IMAGE}:latest
+      - -t
+      - ${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/${_IMAGE}:$SHORT_SHA
+      - -t
+      - ${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/${_IMAGE}:latest
+      - --label
+      - git-sha=$SHORT_SHA
+      - --label
+      - git-branch=$BRANCH_NAME
+      - --label
+      - built-by=cloud-build
+      - .
+
+  # ── Step 5: Push to Artifact Registry ────────────────────────────────────
+  - id: push
+    name: gcr.io/cloud-builders/docker
+    waitFor: [build]
+    args:
+      - push
+      - --all-tags
+      - ${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/${_IMAGE}
+
+  # ── Step 6a: Deploy to Cloud Run ──────────────────────────────────────────
+  # Remove or comment out this step if deploying to GKE instead.
+  - id: deploy-cloud-run
+    name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
+    waitFor: [push]
+    entrypoint: gcloud
+    args:
+      - run
+      - deploy
+      - ${_CLOUD_RUN_SVC}
+      - --image=${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/${_IMAGE}:$SHORT_SHA
+      - --region=${_REGION}
+      - --platform=managed
+      - --no-allow-unauthenticated
+      - --service-account=${_IMAGE}-sa@$PROJECT_ID.iam.gserviceaccount.com
+      - --set-env-vars=PROJECT_ID=$PROJECT_ID,REGION=${_REGION}
+      - --min-instances=1
+      - --max-instances=10
+      - --cpu=1
+      - --memory=512Mi
+      - --concurrency=80
+      - --timeout=60s
+
+  # ── Step 6b: Deploy to GKE ────────────────────────────────────────────────
+  # Uncomment this block and comment out Step 6a if targeting GKE.
+  # - id: deploy-gke
+  #   name: gcr.io/cloud-builders/kubectl
+  #   waitFor: [push]
+  #   args:
+  #     - set
+  #     - image
+  #     - deployment/${_IMAGE}
+  #     - ${_IMAGE}=${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/${_IMAGE}:$SHORT_SHA
+  #     - --namespace=ml-namespace
+  #   env:
+  #     - CLOUDSDK_COMPUTE_ZONE=${_GKE_ZONE}
+  #     - CLOUDSDK_CONTAINER_CLUSTER=${_GKE_CLUSTER}
+
+# ── Artefacts to register in Cloud Build ──────────────────────────────────────
+images:
+  - ${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/${_IMAGE}:$SHORT_SHA
+  - ${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/${_IMAGE}:latest
+
+# ── Build tags for filtering in Cloud Build history ───────────────────────────
+tags:
+  - $SHORT_SHA
+  - $BRANCH_NAME
+  - "{{ cookiecutter.project_slug }}"
